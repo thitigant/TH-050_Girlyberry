@@ -4,7 +4,9 @@ import type { Survey, Question, QuestionType } from '../types/survey.js';
 interface CreateSurveyViewProps {
   ownerEmail: string;
   onCancel: () => void;
-  onCreateSurvey: (newSurvey: Omit<Survey, 'id' | 'createdAt' | 'ownerId'>) => void;
+  onCreateSurvey: (
+    newSurvey: Omit<Survey, 'id' | 'createdAt' | 'ownerId'>
+  ) => Promise<{ ok: boolean; error?: string }> | void;
 }
 
 export function CreateSurveyView({
@@ -15,6 +17,9 @@ export function CreateSurveyView({
   const [title, setTitle] = useState('');
   const [responseMode, setResponseMode] = useState<'IDENTIFIED' | 'ANONYMOUS'>('IDENTIFIED');
   const [closesAt, setClosesAt] = useState('');
+  const [accessCode, setAccessCode] = useState('');
+  const [allowedEmailDomain, setAllowedEmailDomain] = useState('');
+  const [isSaving, setIsSaving] = useState(false);
 
   const [category, setCategory] = useState('Course Evaluation');
   const [description, setDescription] = useState('');
@@ -50,13 +55,18 @@ export function CreateSurveyView({
       order: questions.length + 1,
     };
 
-    if (newType === 'SINGLE_CHOICE') {
+    if (newType === 'SINGLE_CHOICE' || newType === 'MULTIPLE_CHOICE') {
       const splitOptions = newOptionsText
         .split(',')
         .map((s) => s.trim())
         .filter((s) => s.length > 0);
-      if (splitOptions.length < 2) {
-        setErrorMsg('Single choice questions must have at least 2 comma-separated options.');
+      if (splitOptions.length < 2 || splitOptions.length > 10) {
+        setErrorMsg('Choice questions must have between 2 and 10 comma-separated options.');
+        return;
+      }
+      const uniqueSet = new Set(splitOptions.map((s) => s.toLowerCase()));
+      if (uniqueSet.size !== splitOptions.length) {
+        setErrorMsg('Choice question options must be unique.');
         return;
       }
       question.options = splitOptions.map((label, idx) => ({
@@ -64,6 +74,11 @@ export function CreateSurveyView({
         label,
         order: idx + 1,
       }));
+    }
+
+    if (questions.length >= 30) {
+      setErrorMsg('A survey can contain at most 30 questions (BR-03).');
+      return;
     }
 
     setQuestions([...questions, question]);
@@ -74,10 +89,11 @@ export function CreateSurveyView({
     setQuestions(questions.filter((_, i) => i !== idx));
   };
 
-  const handleSubmit = (status: 'DRAFT' | 'PUBLISHED') => {
+  const handleSubmit = async (status: 'DRAFT' | 'PUBLISHED') => {
     setErrorMsg(null);
-    if (!title.trim() || title.trim().length < 5) {
-      setErrorMsg('Survey Title must be at least 5 characters.');
+    const trimmedTitle = title.trim();
+    if (!trimmedTitle || trimmedTitle.length < 5 || trimmedTitle.length > 150) {
+      setErrorMsg('Survey Title must be between 5 and 150 characters (BR-02).');
       return;
     }
 
@@ -91,17 +107,50 @@ export function CreateSurveyView({
       return;
     }
 
-    onCreateSurvey({
-      title: title.trim(),
-      category: category.trim(),
-      description: description.trim() || undefined,
-      status,
-      ownerEmail,
-      minResponsesForSummary,
-      questions,
-      responseMode,
-      closesAt: closesAt || undefined,
-    });
+    const trimmedCode = accessCode.trim();
+    if (trimmedCode.length > 0 && (trimmedCode.length < 3 || trimmedCode.length > 32)) {
+      setErrorMsg('Cohort Access Code (F-16) must be between 3 and 32 characters when specified.');
+      return;
+    }
+
+    const trimmedDomain = allowedEmailDomain.trim();
+    if (trimmedDomain.length > 0 && !/^@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}$/.test(trimmedDomain)) {
+      setErrorMsg('Allowed Email Domain (F-16) must start with @ (e.g. @unipulse.edu or @kmutt.ac.th).');
+      return;
+    }
+
+    let isoClosesAt: string | undefined;
+    if (closesAt) {
+      const parsedDate = new Date(closesAt);
+      if (isNaN(parsedDate.getTime())) {
+        setErrorMsg('Scheduled Expiry Deadline (closesAt) is not a valid date/time.');
+        return;
+      }
+      isoClosesAt = parsedDate.toISOString();
+    }
+
+    setIsSaving(true);
+    try {
+      const res = await onCreateSurvey({
+        title: trimmedTitle,
+        category: category.trim(),
+        description: description.trim() || undefined,
+        status,
+        ownerEmail,
+        minResponsesForSummary,
+        questions,
+        responseMode,
+        closesAt: isoClosesAt,
+        accessCode: trimmedCode || undefined,
+        allowedEmailDomain: trimmedDomain || undefined,
+        requiresAccessCode: trimmedCode.length > 0,
+      });
+      if (res && !res.ok && res.error) {
+        setErrorMsg(res.error);
+      }
+    } finally {
+      setIsSaving(false);
+    }
   };
 
   return (
@@ -269,6 +318,49 @@ export function CreateSurveyView({
             </div>
           </div>
 
+          {/* F-16 Cohort Eligibility & Access Control */}
+          <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '1rem' }}>
+            <div>
+              <label style={{ display: 'block', fontSize: '0.875rem', fontWeight: 700, color: '#334155', marginBottom: '0.35rem' }}>
+                Cohort Access Code (F-16 Optional)
+              </label>
+              <input
+                type="text"
+                placeholder="e.g. CPE334-SEC1 (3-32 chars)"
+                value={accessCode}
+                onChange={(e) => setAccessCode(e.target.value)}
+                style={{
+                  width: '100%',
+                  boxSizing: 'border-box',
+                  padding: '0.625rem 0.875rem',
+                  borderRadius: '6px',
+                  border: '1px solid #cbd5e1',
+                  fontSize: '0.95rem',
+                }}
+              />
+            </div>
+
+            <div>
+              <label style={{ display: 'block', fontSize: '0.875rem', fontWeight: 700, color: '#334155', marginBottom: '0.35rem' }}>
+                Allowed Email Domain (F-16 Optional)
+              </label>
+              <input
+                type="text"
+                placeholder="e.g. @unipulse.edu or @kmutt.ac.th"
+                value={allowedEmailDomain}
+                onChange={(e) => setAllowedEmailDomain(e.target.value)}
+                style={{
+                  width: '100%',
+                  boxSizing: 'border-box',
+                  padding: '0.625rem 0.875rem',
+                  borderRadius: '6px',
+                  border: '1px solid #cbd5e1',
+                  fontSize: '0.95rem',
+                }}
+              />
+            </div>
+          </div>
+
           <div>
             <label style={{ display: 'block', fontSize: '0.875rem', fontWeight: 700, color: '#334155', marginBottom: '0.35rem' }}>
               Minimum Response Privacy Quorum (k-Anonymity)
@@ -385,7 +477,9 @@ export function CreateSurveyView({
                     }}
                   >
                     <option value="RATING">RATING (1 to 5 Stars)</option>
-                    <option value="SINGLE_CHOICE">SINGLE_CHOICE (Options list)</option>
+                    <option value="LIKERT_SCALE">LIKERT_SCALE (1-5 Agreement Scale)</option>
+                    <option value="SINGLE_CHOICE">SINGLE_CHOICE (Radio Options, 2-10)</option>
+                    <option value="MULTIPLE_CHOICE">MULTIPLE_CHOICE (Checkboxes, 2-10)</option>
                     <option value="SHORT_TEXT">SHORT_TEXT (Open text up to 2000 chars)</option>
                   </select>
                 </div>
@@ -417,10 +511,10 @@ export function CreateSurveyView({
                 </button>
               </div>
 
-              {newType === 'SINGLE_CHOICE' && (
+              {(newType === 'SINGLE_CHOICE' || newType === 'MULTIPLE_CHOICE') && (
                 <div>
                   <label style={{ display: 'block', fontSize: '0.8rem', color: '#0369a1', marginBottom: '0.25rem' }}>
-                    Enter options separated by comma:
+                    Enter 2 to 10 unique options separated by comma:
                   </label>
                   <input
                     type="text"
@@ -438,6 +532,12 @@ export function CreateSurveyView({
                   />
                 </div>
               )}
+
+              {newType === 'LIKERT_SCALE' && (
+                <div style={{ fontSize: '0.8rem', color: '#0369a1', backgroundColor: '#e0f2fe', padding: '0.45rem 0.75rem', borderRadius: '6px' }}>
+                  Scale labels: <strong>1</strong> Strongly Disagree • <strong>2</strong> Disagree • <strong>3</strong> Neutral • <strong>4</strong> Agree • <strong>5</strong> Strongly Agree
+                </div>
+              )}
             </div>
           </div>
         </div>
@@ -447,6 +547,7 @@ export function CreateSurveyView({
           <button
             type="button"
             onClick={onCancel}
+            disabled={isSaving}
             style={{
               padding: '0.625rem 1.25rem',
               border: '1px solid #cbd5e1',
@@ -454,14 +555,15 @@ export function CreateSurveyView({
               backgroundColor: '#ffffff',
               color: '#475569',
               fontWeight: 600,
-              cursor: 'pointer',
+              cursor: isSaving ? 'wait' : 'pointer',
             }}
           >
             Cancel
           </button>
           <button
             type="button"
-            onClick={() => handleSubmit('DRAFT')}
+            disabled={isSaving}
+            onClick={() => void handleSubmit('DRAFT')}
             style={{
               padding: '0.625rem 1.25rem',
               border: '1px solid #cbd5e1',
@@ -469,14 +571,15 @@ export function CreateSurveyView({
               backgroundColor: '#f1f5f9',
               color: '#1e293b',
               fontWeight: 700,
-              cursor: 'pointer',
+              cursor: isSaving ? 'wait' : 'pointer',
             }}
           >
-            Save as Draft
+            {isSaving ? 'Saving...' : 'Save as Draft'}
           </button>
           <button
             type="button"
-            onClick={() => handleSubmit('PUBLISHED')}
+            disabled={isSaving}
+            onClick={() => void handleSubmit('PUBLISHED')}
             style={{
               padding: '0.625rem 1.5rem',
               border: 'none',
@@ -484,11 +587,11 @@ export function CreateSurveyView({
               backgroundColor: '#16a34a',
               color: '#ffffff',
               fontWeight: 700,
-              cursor: 'pointer',
+              cursor: isSaving ? 'wait' : 'pointer',
               boxShadow: '0 2px 4px rgba(22, 163, 74, 0.3)',
             }}
           >
-            Publish Immediately 🚀
+            {isSaving ? 'Publishing...' : 'Publish Immediately 🚀'}
           </button>
         </div>
       </div>

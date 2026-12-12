@@ -283,20 +283,29 @@ function UniPulseMain() {
               title: string;
               description?: string | null;
               status: Survey['status'];
-              ownerId: string;
-              createdAt: string;
+              responseMode?: Survey['responseMode'];
+              minResponsesForSummary?: number;
+              closesAt?: string | null;
+              accessCode?: string | null;
+              allowedEmailDomain?: string | null;
+              requiresAccessCode?: boolean;
+              hasSubmitted?: boolean;
+              ownerId?: string;
+              createdAt?: string;
               publishedAt?: string | null;
               closedAt?: string | null;
             }) => {
               const existing = existingMap.get(item.id);
               let questions: Survey['questions'] = existing?.questions ?? [];
+              let detailMeta: Record<string, any> = {};
               try {
                 const detailRes = await fetch(`/api/surveys/${item.id}`, {
                   headers: { Authorization: `Bearer ${user.token}` },
                 });
                 if (detailRes.ok) {
                   const detailBody = await detailRes.json().catch(() => null);
-                  const rawQuestions = detailBody?.data?.Question ?? detailBody?.data?.questions;
+                  detailMeta = detailBody?.data ?? {};
+                  const rawQuestions = detailMeta.Question ?? detailMeta.questions;
                   if (Array.isArray(rawQuestions)) {
                     questions = rawQuestions.map((q: {
                       id: string;
@@ -332,13 +341,23 @@ function UniPulseMain() {
               return {
                 id: item.id,
                 title: item.title,
-                description: item.description ?? '',
+                description: item.description ?? detailMeta.description ?? '',
                 category: categoryMap.get(item.id) ?? existing?.category ?? 'Campus Feedback',
                 status: item.status,
-                ownerId: item.ownerId,
-                createdAt: item.createdAt,
-                publishedAt: item.publishedAt ?? undefined,
-                closedAt: item.closedAt ?? undefined,
+                responseMode: detailMeta.responseMode ?? item.responseMode ?? existing?.responseMode ?? 'IDENTIFIED',
+                minResponsesForSummary:
+                  detailMeta.minResponsesForSummary ?? item.minResponsesForSummary ?? existing?.minResponsesForSummary ?? 3,
+                closesAt: detailMeta.closesAt ?? item.closesAt ?? undefined,
+                accessCode: detailMeta.accessCode ?? item.accessCode ?? undefined,
+                allowedEmailDomain: detailMeta.allowedEmailDomain ?? item.allowedEmailDomain ?? undefined,
+                requiresAccessCode:
+                  detailMeta.requiresAccessCode ??
+                  item.requiresAccessCode ??
+                  Boolean(detailMeta.accessCode ?? item.accessCode),
+                ownerId: detailMeta.ownerId ?? item.ownerId ?? existing?.ownerId ?? 'usr_owner_1',
+                createdAt: detailMeta.createdAt ?? item.createdAt ?? existing?.createdAt ?? new Date().toISOString(),
+                publishedAt: (detailMeta.publishedAt ?? item.publishedAt) ?? undefined,
+                closedAt: (detailMeta.closedAt ?? item.closedAt) ?? undefined,
                 questions,
               } satisfies Survey;
             })
@@ -493,7 +512,9 @@ function UniPulseMain() {
     }
   };
 
-  const handleCreateSurvey = async (newSurveyData: Omit<Survey, 'id' | 'createdAt' | 'ownerId'>) => {
+  const handleCreateSurvey = async (
+    newSurveyData: Omit<Survey, 'id' | 'createdAt' | 'ownerId'>
+  ): Promise<{ ok: boolean; error?: string }> => {
     let createdId = `srv_${Date.now()}`;
     let mappedQuestions = newSurveyData.questions;
 
@@ -508,7 +529,11 @@ function UniPulseMain() {
           body: JSON.stringify({
             title: newSurveyData.title,
             description: newSurveyData.description,
+            responseMode: newSurveyData.responseMode ?? 'IDENTIFIED',
             minResponsesForSummary: newSurveyData.minResponsesForSummary ?? 3,
+            closesAt: newSurveyData.closesAt ?? null,
+            accessCode: newSurveyData.accessCode ?? null,
+            allowedEmailDomain: newSurveyData.allowedEmailDomain ?? null,
             questions: newSurveyData.questions.map((q, idx) => ({
               text: q.prompt,
               type: q.questionType,
@@ -518,37 +543,50 @@ function UniPulseMain() {
             })),
           }),
         });
-        if (createRes.ok) {
-          const createBody = await createRes.json();
-          const dbSurvey = createBody.data;
-          if (dbSurvey?.id) {
-            createdId = dbSurvey.id;
-            if (Array.isArray(dbSurvey.Question)) {
-              mappedQuestions = dbSurvey.Question.map((dbQ: any, i: number) => ({
-                id: dbQ.id,
-                prompt: dbQ.text,
-                questionType: dbQ.type,
-                isRequired: dbQ.isRequired,
-                order: dbQ.displayOrder ?? i + 1,
-                options: Array.isArray(dbQ.QuestionOption)
-                  ? dbQ.QuestionOption.map((dbO: any, oi: number) => ({
-                      id: dbO.id,
-                      label: dbO.label,
-                      order: dbO.displayOrder ?? oi + 1,
-                    }))
-                  : undefined,
-              }));
-            }
-            if (newSurveyData.status === 'PUBLISHED') {
-              await fetch(`/api/surveys/${createdId}/publish`, {
-                method: 'POST',
-                headers: { Authorization: `Bearer ${currentUser.token}` },
-              });
+        if (!createRes.ok) {
+          const errBody = await createRes.json().catch(() => null);
+          const code = errBody?.error?.code || 'INVALID_PAYLOAD';
+          const msg = errBody?.error?.message || `Failed to create survey (HTTP ${createRes.status})`;
+          return { ok: false, error: `HTTP ${createRes.status} (${code}): ${msg}` };
+        }
+        const createBody = await createRes.json();
+        const dbSurvey = createBody.data;
+        if (dbSurvey?.id) {
+          createdId = dbSurvey.id;
+          if (Array.isArray(dbSurvey.Question)) {
+            mappedQuestions = dbSurvey.Question.map((dbQ: any, i: number) => ({
+              id: dbQ.id,
+              prompt: dbQ.text,
+              questionType: dbQ.type,
+              isRequired: dbQ.isRequired,
+              order: dbQ.displayOrder ?? i + 1,
+              options: Array.isArray(dbQ.QuestionOption)
+                ? dbQ.QuestionOption.map((dbO: any, oi: number) => ({
+                    id: dbO.id,
+                    label: dbO.label,
+                    order: dbO.displayOrder ?? oi + 1,
+                  }))
+                : undefined,
+            }));
+          }
+          if (newSurveyData.status === 'PUBLISHED') {
+            const pubRes = await fetch(`/api/surveys/${createdId}/publish`, {
+              method: 'POST',
+              headers: { Authorization: `Bearer ${currentUser.token}` },
+            });
+            if (!pubRes.ok) {
+              const pubErr = await pubRes.json().catch(() => null);
+              return {
+                ok: false,
+                error: `HTTP ${pubRes.status} (${pubErr?.error?.code || 'PUBLISH_ERROR'}): ${
+                  pubErr?.error?.message || 'Unable to publish survey'
+                }`,
+              };
             }
           }
         }
       } catch {
-        // Fallback to local ID
+        // Fallback to local ID when running offline
       }
     }
 
@@ -561,9 +599,11 @@ function UniPulseMain() {
     };
     setSurveys((prev) => [newSurvey, ...prev]);
     setActiveTab('owner_surveys');
+    return { ok: true };
   };
 
   const handleDuplicateSurvey = async (surveyId: string) => {
+    const src = surveys.find((s) => s.id === surveyId);
     if (currentUser?.token) {
       try {
         const res = await fetch(`/api/surveys/${surveyId}/duplicate`, {
@@ -575,8 +615,42 @@ function UniPulseMain() {
         });
         if (res.ok) {
           const body = await res.json();
-          if (body.data) {
-            setSurveys((prev) => [body.data, ...prev]);
+          const dbClone = body.data;
+          if (dbClone) {
+            const mappedClone: Survey = {
+              id: dbClone.id,
+              title: dbClone.title,
+              description: dbClone.description ?? '',
+              category: src?.category ?? 'Campus Feedback',
+              status: dbClone.status ?? 'DRAFT',
+              responseMode: dbClone.responseMode ?? src?.responseMode ?? 'IDENTIFIED',
+              minResponsesForSummary: dbClone.minResponsesForSummary ?? src?.minResponsesForSummary ?? 3,
+              closesAt: dbClone.closesAt ?? undefined,
+              accessCode: dbClone.accessCode ?? undefined,
+              allowedEmailDomain: dbClone.allowedEmailDomain ?? undefined,
+              requiresAccessCode: Boolean(dbClone.accessCode),
+              ownerId: dbClone.ownerId ?? currentUser.id,
+              createdAt: dbClone.createdAt ?? new Date().toISOString(),
+              publishedAt: dbClone.publishedAt ?? undefined,
+              closedAt: dbClone.closedAt ?? undefined,
+              questions: Array.isArray(dbClone.Question)
+                ? dbClone.Question.map((dbQ: any, i: number) => ({
+                    id: dbQ.id,
+                    prompt: dbQ.text ?? dbQ.prompt ?? '',
+                    questionType: dbQ.type ?? dbQ.questionType ?? 'SHORT_TEXT',
+                    isRequired: dbQ.isRequired ?? true,
+                    order: dbQ.displayOrder ?? i + 1,
+                    options: Array.isArray(dbQ.QuestionOption)
+                      ? dbQ.QuestionOption.map((dbO: any, oi: number) => ({
+                          id: dbO.id,
+                          label: dbO.label,
+                          order: dbO.displayOrder ?? oi + 1,
+                        }))
+                      : undefined,
+                  }))
+                : src?.questions ?? [],
+            };
+            setSurveys((prev) => [mappedClone, ...prev]);
             return;
           }
         }
@@ -585,7 +659,6 @@ function UniPulseMain() {
       }
     }
     // Local fallback clone
-    const src = surveys.find((s) => s.id === surveyId);
     if (!src) return;
     const cloned: Survey = {
       ...src,
@@ -600,13 +673,14 @@ function UniPulseMain() {
   };
 
   const handleSubmitAnswers = async (
-    answers: AnswerInput[]
+    answers: AnswerInput[],
+    accessCode?: string
   ): Promise<{ success: boolean; error?: string; receiptId?: string }> => {
     if (!selectedSurveyForTaking) return { success: false, error: 'No survey selected' };
 
     const submissionKey = `${currentUser?.email || 'student'}:${selectedSurveyForTaking.id}`;
 
-    // Duplicate prevention check (BR-07)
+    // Duplicate prevention check (BR-06 / BR-07)
     if (submittedSurveyIds.has(submissionKey) || submittedSurveyIds.has(selectedSurveyForTaking.id)) {
       return {
         success: false,
@@ -628,9 +702,10 @@ function UniPulseMain() {
               ...a,
               numericValue: a.ratingValue,
             })),
+            ...(accessCode ? { accessCode } : {}),
           }),
         });
-        const data = await res.json();
+        const data = await res.json().catch(() => ({}));
         if (res.status === 409) {
           setSubmittedSurveyIds((prev) => {
             const next = new Set(prev);
@@ -645,13 +720,17 @@ function UniPulseMain() {
           );
           return {
             success: false,
-            error: `HTTP 409 Conflict: ${data.error?.message || 'Duplicate submission detected'}`,
+            error: `HTTP 409 Conflict (${data.error?.code || 'DUPLICATE_SUBMISSION'}): ${
+              data.error?.message || 'Duplicate submission detected'
+            }`,
           };
         }
-        if (res.status === 422 || res.status === 403) {
+        if (!res.ok) {
           return {
             success: false,
-            error: `HTTP ${res.status}: ${data.error?.message || 'Validation failed'}`,
+            error: `HTTP ${res.status} (${data.error?.code || 'SUBMISSION_REJECTED'}): ${
+              data.error?.message || 'Validation failed'
+            }`,
           };
         }
         if (res.ok) {
@@ -738,6 +817,7 @@ function UniPulseMain() {
         surveyId: targetSurvey.id,
         title: targetSurvey.title,
         status: targetSurvey.status,
+        responseMode: dbSummary.responseMode ?? targetSurvey.responseMode ?? 'IDENTIFIED',
         totalResponses: dbSummary.totalResponses,
         minResponsesForSummary: dbSummary.minResponsesForSummary,
         privacyLocked: true,
@@ -750,6 +830,7 @@ function UniPulseMain() {
       surveyId: targetSurvey.id,
       title: targetSurvey.title,
       status: targetSurvey.status,
+      responseMode: dbSummary?.responseMode ?? targetSurvey.responseMode ?? 'IDENTIFIED',
       totalResponses: baseTotal + addedCount,
       minResponsesForSummary: dbSummary?.minResponsesForSummary ?? targetSurvey.minResponsesForSummary ?? 3,
       privacyLocked: false,
@@ -762,12 +843,12 @@ function UniPulseMain() {
           ? dbSummary.questions.find((dq) => dq.questionId === q.id)
           : undefined;
 
-        if (q.questionType === 'RATING') {
+        if (q.questionType === 'RATING' || q.questionType === 'LIKERT_SCALE') {
           const baseDist: Record<string, number> = isDefaultDemoSurvey && q.id === 'qst_1'
             ? { '1': 0, '2': 0, '3': 2, '4': 5, '5': 17 }
             : { '1': 0, '2': 0, '3': 0, '4': 0, '5': 0 };
 
-          if (dbQ && dbQ.questionType === 'RATING') {
+          if (dbQ && (dbQ.questionType === 'RATING' || dbQ.questionType === 'LIKERT_SCALE')) {
             const dbRating = dbQ.summary as { distribution?: Record<string, number> };
             if (dbRating.distribution) {
               for (const [star, count] of Object.entries(dbRating.distribution)) {
@@ -794,7 +875,7 @@ function UniPulseMain() {
           return {
             questionId: q.id,
             prompt: q.prompt,
-            questionType: 'RATING',
+            questionType: q.questionType,
             summary: {
               averageScore,
               totalRatings,
@@ -803,7 +884,7 @@ function UniPulseMain() {
           };
         }
 
-        if (q.questionType === 'SINGLE_CHOICE') {
+        if (q.questionType === 'SINGLE_CHOICE' || q.questionType === 'MULTIPLE_CHOICE') {
           const opts = q.options || [];
           const countsByOpt: Record<string, number> = {};
           for (const o of opts) {
@@ -816,8 +897,13 @@ function UniPulseMain() {
                   : 0
                 : 0;
           }
-          if (dbQ && dbQ.questionType === 'SINGLE_CHOICE') {
-            const dbChoice = dbQ.summary as { options?: Array<{ optionId: string; count: number }> };
+          let multiRespondentCount = 0;
+          if (dbQ && (dbQ.questionType === 'SINGLE_CHOICE' || dbQ.questionType === 'MULTIPLE_CHOICE')) {
+            const dbChoice = dbQ.summary as {
+              totalSelections?: number;
+              options?: Array<{ optionId: string; count: number }>;
+            };
+            multiRespondentCount = dbChoice.totalSelections ?? 0;
             for (const dbOpt of dbChoice.options || []) {
               if (countsByOpt[dbOpt.optionId] !== undefined) {
                 countsByOpt[dbOpt.optionId] += dbOpt.count || 0;
@@ -825,16 +911,24 @@ function UniPulseMain() {
             }
           } else {
             for (const a of qAnswers) {
-              if (a.selectedOptionId && countsByOpt[a.selectedOptionId] !== undefined) {
+              if (q.questionType === 'MULTIPLE_CHOICE' && Array.isArray(a.selectedOptionIds)) {
+                if (a.selectedOptionIds.length > 0) multiRespondentCount += 1;
+                for (const oid of a.selectedOptionIds) {
+                  if (countsByOpt[oid] !== undefined) countsByOpt[oid] += 1;
+                }
+              } else if (a.selectedOptionId && countsByOpt[a.selectedOptionId] !== undefined) {
                 countsByOpt[a.selectedOptionId] += 1;
               }
             }
           }
-          const totalSelections = Object.values(countsByOpt).reduce((acc, c) => acc + c, 0);
+          const totalSelections =
+            q.questionType === 'MULTIPLE_CHOICE'
+              ? multiRespondentCount
+              : Object.values(countsByOpt).reduce((acc, c) => acc + c, 0);
           return {
             questionId: q.id,
             prompt: q.prompt,
-            questionType: 'SINGLE_CHOICE',
+            questionType: q.questionType,
             summary: {
               totalSelections,
               options: opts.map((o) => {
@@ -1233,6 +1327,7 @@ function UniPulseMain() {
                     key={`${activeAnalytics.surveyId}-${activeAnalytics.totalResponses}-${activeAnalytics.status}`}
                     surveyId={activeAnalytics.surveyId}
                     initialData={activeAnalytics}
+                    token={currentUser.token}
                   />
                 </div>
               );

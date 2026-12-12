@@ -6,8 +6,19 @@ interface SurveyTakingViewProps {
   studentEmail: string;
   isAlreadySubmitted: boolean;
   onBack: () => void;
-  onSubmit: (answers: AnswerInput[]) => Promise<{ success: boolean; error?: string; receiptId?: string }>;
+  onSubmit: (
+    answers: AnswerInput[],
+    accessCode?: string
+  ) => Promise<{ success: boolean; error?: string; receiptId?: string }>;
 }
+
+const LIKERT_LABELS: Record<number, string> = {
+  1: 'Strongly Disagree',
+  2: 'Disagree',
+  3: 'Neutral',
+  4: 'Agree',
+  5: 'Strongly Agree',
+};
 
 export function SurveyTakingView({
   survey,
@@ -16,7 +27,10 @@ export function SurveyTakingView({
   onBack,
   onSubmit,
 }: SurveyTakingViewProps) {
-  const [answers, setAnswers] = useState<Record<string, { rating?: number; text?: string; optionId?: string }>>({});
+  const [answers, setAnswers] = useState<
+    Record<string, { rating?: number; text?: string; optionId?: string; optionIds?: string[] }>
+  >({});
+  const [accessCode, setAccessCode] = useState<string>('');
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [successReceipt, setSuccessReceipt] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
@@ -33,6 +47,18 @@ export function SurveyTakingView({
       ...prev,
       [questionId]: { ...prev[questionId], optionId },
     }));
+  };
+
+  const handleMultiOptionToggle = (questionId: string, optionId: string) => {
+    setAnswers((prev) => {
+      const current = prev[questionId]?.optionIds || [];
+      const exists = current.includes(optionId);
+      const nextIds = exists ? current.filter((id) => id !== optionId) : [...current, optionId];
+      return {
+        ...prev,
+        [questionId]: { ...prev[questionId], optionIds: nextIds },
+      };
+    });
   };
 
   const handleTextChange = (questionId: string, text: string) => {
@@ -54,12 +80,16 @@ export function SurveyTakingView({
           setErrorMsg(`Please answer required question: "${q.prompt}"`);
           return;
         }
-        if (q.questionType === 'RATING' && ans.rating === undefined) {
-          setErrorMsg(`Please provide a rating (1-5) for: "${q.prompt}"`);
+        if ((q.questionType === 'RATING' || q.questionType === 'LIKERT_SCALE') && ans.rating === undefined) {
+          setErrorMsg(`Please select a score (1-5) for: "${q.prompt}"`);
           return;
         }
         if (q.questionType === 'SINGLE_CHOICE' && !ans.optionId) {
           setErrorMsg(`Please select an option for: "${q.prompt}"`);
+          return;
+        }
+        if (q.questionType === 'MULTIPLE_CHOICE' && (!ans.optionIds || ans.optionIds.length === 0)) {
+          setErrorMsg(`Please select at least one checkbox option for: "${q.prompt}"`);
           return;
         }
         if (q.questionType === 'SHORT_TEXT' && (!ans.text || ans.text.trim().length === 0)) {
@@ -73,11 +103,12 @@ export function SurveyTakingView({
       questionId: qid,
       ratingValue: val.rating,
       selectedOptionId: val.optionId,
+      selectedOptionIds: val.optionIds,
       textValue: val.text,
     }));
 
     setSubmitting(true);
-    const res = await onSubmit(payload);
+    const res = await onSubmit(payload, accessCode.trim() || undefined);
     setSubmitting(false);
 
     if (res.success && res.receiptId) {
@@ -118,6 +149,72 @@ export function SurveyTakingView({
             {survey.status}
           </span>
         </div>
+
+        {survey.responseMode === 'ANONYMOUS' && !successReceipt && (
+          <div
+            data-testid="anonymous-privacy-banner"
+            style={{
+              backgroundColor: '#f5f3ff',
+              border: '1px solid #ddd6fe',
+              borderRadius: '8px',
+              padding: '0.85rem 1rem',
+              marginBottom: '1.25rem',
+              color: '#5b21b6',
+              fontSize: '0.88rem',
+            }}
+          >
+            <strong>🕵️ Anonymous Response Mode (F-13):</strong> Your identity is redacted from all submission receipts and analytics outputs while preserving single-vote duplicate protection.
+          </div>
+        )}
+
+        {(survey.requiresAccessCode || Boolean(survey.accessCode) || Boolean(survey.allowedEmailDomain)) && !successReceipt && (
+          <div
+            data-testid="cohort-access-panel"
+            style={{
+              backgroundColor: '#eff6ff',
+              border: '1px solid #bfdbfe',
+              borderRadius: '8px',
+              padding: '1rem',
+              marginBottom: '1.25rem',
+              color: '#1e3a8a',
+            }}
+          >
+            <div style={{ fontWeight: 700, fontSize: '0.9rem', marginBottom: '0.35rem' }}>
+              🔑 Cohort Eligibility & Access Control (F-16)
+            </div>
+            {survey.allowedEmailDomain && (
+              <div style={{ fontSize: '0.84rem', marginBottom: (survey.requiresAccessCode || survey.accessCode) ? '0.65rem' : 0 }}>
+                Allowed email domain: <strong>{survey.allowedEmailDomain}</strong> (signed in as <code>{studentEmail}</code>)
+              </div>
+            )}
+            {(survey.requiresAccessCode || Boolean(survey.accessCode)) && (
+              <div>
+                <label
+                  htmlFor="survey-access-code"
+                  style={{ display: 'block', fontSize: '0.82rem', fontWeight: 700, marginBottom: '0.25rem' }}
+                >
+                  Cohort Access Code *
+                </label>
+                <input
+                  id="survey-access-code"
+                  type="text"
+                  placeholder="Enter cohort passcode provided by instructor (e.g. CPE334-SEC1)"
+                  value={accessCode}
+                  onChange={(e) => setAccessCode(e.target.value)}
+                  style={{
+                    width: '100%',
+                    boxSizing: 'border-box',
+                    padding: '0.55rem 0.75rem',
+                    borderRadius: '6px',
+                    border: '1px solid #93c5fd',
+                    backgroundColor: '#ffffff',
+                    fontSize: '0.9rem',
+                  }}
+                />
+              </div>
+            )}
+          </div>
+        )}
 
         {isAlreadySubmitted && !successReceipt && (
           <div style={{ backgroundColor: '#fef2f2', border: '1px solid #fecaca', borderRadius: '8px', padding: '1rem', marginBottom: '1.5rem', color: '#991b1b' }}>
@@ -215,6 +312,42 @@ export function SurveyTakingView({
                     </div>
                   )}
 
+                  {q.questionType === 'LIKERT_SCALE' && (
+                    <div>
+                      <div style={{ display: 'grid', gridTemplateColumns: 'repeat(5, 1fr)', gap: '0.5rem', marginTop: '0.5rem' }}>
+                        {[1, 2, 3, 4, 5].map((val) => {
+                          const isSelected = answers[q.id]?.rating === val;
+                          return (
+                            <button
+                              key={val}
+                              type="button"
+                              onClick={() => handleRatingChange(q.id, val)}
+                              style={{
+                                padding: '0.65rem 0.35rem',
+                                borderRadius: '6px',
+                                border: isSelected ? '2px solid #6366f1' : '1px solid #cbd5e1',
+                                backgroundColor: isSelected ? '#eef2ff' : '#ffffff',
+                                color: isSelected ? '#4338ca' : '#334155',
+                                fontWeight: isSelected ? 800 : 600,
+                                fontSize: '0.82rem',
+                                cursor: 'pointer',
+                                display: 'flex',
+                                flexDirection: 'column',
+                                alignItems: 'center',
+                                gap: '0.2rem',
+                              }}
+                            >
+                              <span style={{ fontSize: '1.05rem', fontWeight: 800 }}>{val}</span>
+                              <span style={{ fontSize: '0.72rem', textAlign: 'center', lineHeight: 1.2 }}>
+                                {LIKERT_LABELS[val]}
+                              </span>
+                            </button>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  )}
+
                   {q.questionType === 'SINGLE_CHOICE' && (
                     <div style={{ display: 'flex', flexDirection: 'column', gap: '0.5rem', marginTop: '0.5rem' }}>
                       {q.options?.map((opt) => {
@@ -241,6 +374,42 @@ export function SurveyTakingView({
                               onChange={() => handleOptionChange(q.id, opt.id)}
                             />
                             <span style={{ color: isSelected ? '#1d4ed8' : '#1e293b', fontWeight: isSelected ? 700 : 500 }}>
+                              {opt.label}
+                            </span>
+                          </label>
+                        );
+                      })}
+                    </div>
+                  )}
+
+                  {q.questionType === 'MULTIPLE_CHOICE' && (
+                    <div style={{ display: 'flex', flexDirection: 'column', gap: '0.5rem', marginTop: '0.5rem' }}>
+                      <div style={{ fontSize: '0.78rem', color: '#64748b' }}>
+                        Select all options that apply:
+                      </div>
+                      {q.options?.map((opt) => {
+                        const isSelected = (answers[q.id]?.optionIds || []).includes(opt.id);
+                        return (
+                          <label
+                            key={opt.id}
+                            style={{
+                              display: 'flex',
+                              alignItems: 'center',
+                              gap: '0.75rem',
+                              padding: '0.625rem 0.875rem',
+                              borderRadius: '6px',
+                              border: isSelected ? '2px solid #0d9488' : '1px solid #cbd5e1',
+                              backgroundColor: isSelected ? '#f0fdfa' : '#ffffff',
+                              cursor: 'pointer',
+                            }}
+                          >
+                            <input
+                              type="checkbox"
+                              value={opt.id}
+                              checked={isSelected}
+                              onChange={() => handleMultiOptionToggle(q.id, opt.id)}
+                            />
+                            <span style={{ color: isSelected ? '#0f766e' : '#1e293b', fontWeight: isSelected ? 700 : 500 }}>
                               {opt.label}
                             </span>
                           </label>

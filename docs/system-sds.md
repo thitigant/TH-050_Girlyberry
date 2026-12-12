@@ -3,7 +3,7 @@
 **Semester:** 1/2026  
 **Theme 10:** Review, Feedback, and Survey System  
 **Product Title:** UniPulse – Campus Feedback & Course Survey Platform  
-**Document Version:** 1.2.0 (Revised for Lab 7 Change Request #35 — k-Anonymity Privacy Quorum & Lifecycle Gate)  
+**Document Version:** 2.0.0 (Final Release Architecture — Sprints 1–3, Lab 6 #41/#42 & Lab 7 #35)  
 
 ---
 
@@ -75,6 +75,8 @@ All business validation, RBAC, ownership verification, state machine constraints
 +-----------------------+   |     status       : SurveyStatus    |
                             |     responseMode : ResponseMode    |
                             |     minResponsesForSummary : Int   |
+                            |     accessCode   : String?         |
+                            |     allowedEmailDomain : String?   |
                             |     publishedAt  : DateTime?       |
                             |     closedAt     : DateTime?       |
                             |     closesAt     : DateTime?       |
@@ -102,26 +104,26 @@ All business validation, RBAC, ownership verification, state machine constraints
 +-----------------------+   +------------------------------------+       |
 |    QuestionOption     |   |               Answer               | <-----+
 +-----------------------+   +------------------------------------+
-| PK  id           : Str|   | PK  id               : String (UUID)   |
-| FK  questionId   : Str|   | FK  responseId       : String          |
-|     displayOrder : Int|   | FK  questionId       : String          |
-|     label        : Str|   | FK  selectedOptionId : String?         |
-+-----------------------+   |     ratingValue      : Int?            |
-| UNIQUE(questionId,    |   |     textValue        : String?         |
-|        displayOrder)  |   +------------------------------------+
-| UNIQUE(questionId,    |   | UNIQUE(responseId, questionId)     |
-|        label)         |   +------------------------------------+
-+-----------------------+
+| PK  id           : Str|   | PK  id                : String (UUID)  |
+| FK  questionId   : Str|   | FK  responseId        : String         |
+|     displayOrder : Int|   | FK  questionId        : String         |
+|     label        : Str|   | FK  selectedOptionId  : String?        |
++-----------------------+   |     selectedOptionIds : String? (JSON) |
+| UNIQUE(questionId,    |   |     ratingValue       : Int?           |
+|        displayOrder)  |   |     textValue         : String?        |
+| UNIQUE(questionId,    |   +------------------------------------+
+|        label)         |   | UNIQUE(responseId, questionId)     |
++-----------------------+   +------------------------------------+
 ```
 
 ### 2.2 Relational Model Dictionary
 1. **User:** System identities with roles (`SURVEY_OWNER` or `RESPONDENT`). Passwords hashed with bcrypt cost 12.
 2. **RevokedToken:** Blacklist of invalidated JWT IDs (`jti`) created upon logout (`POST /api/v1/auth/logout`).
-3. **Survey:** Course evaluations owned by a `User`. Lifecycle states: `DRAFT`, `PUBLISHED`, `CLOSED`. Includes `minResponsesForSummary` (`Int @default(3)`, valid `1..20`, added per Lab 7 Issue #35) governing the live-analytics k-anonymity privacy quorum.
-4. **Question:** Ordered survey questions belonging to a `Survey`. Types: `SINGLE_CHOICE`, `RATING`, `SHORT_TEXT`.
-5. **QuestionOption:** Allowed choices for `SINGLE_CHOICE` questions (2–10 options per question).
-6. **Response:** Identified survey submission header linking `Survey` and `User` (respondent). Enforces `@@unique([surveyId, respondentId])` to prevent duplicate submissions.
-7. **Answer:** Relational answer row storing option reference, integer rating [1, 5], or trimmed text.
+3. **Survey:** Course evaluations owned by a `User`. Lifecycle states: `DRAFT`, `PUBLISHED`, `CLOSED`. Supports `responseMode` (`IDENTIFIED` or `ANONYMOUS`, `F-13`), `minResponsesForSummary` (`Int @default(3)`, valid `1..20`, Lab 7 `#35`), scheduled expiry `closesAt` (`F-15`), and cohort access filters `accessCode` (`3–32` chars) & `allowedEmailDomain` (`F-16`).
+4. **Question:** Ordered survey questions (`1–30` per survey) belonging to a `Survey` (`ON DELETE CASCADE`). Types: `SINGLE_CHOICE`, `MULTIPLE_CHOICE`, `RATING`, `LIKERT_SCALE`, `SHORT_TEXT` (`F-04`, `F-14`).
+5. **QuestionOption:** Allowed choices for `SINGLE_CHOICE` and `MULTIPLE_CHOICE` questions (`2–10` unique options per question).
+6. **Response:** Survey submission header linking `Survey` and `User` (respondent). Enforces `@@unique([surveyId, respondentId])` to prevent duplicate submissions even when `responseMode === 'ANONYMOUS'` (where `respondentId` is redacted to `null` in all API DTOs).
+7. **Answer:** Relational answer row storing `selectedOptionId` (single choice), `selectedOptionIds` / `textValue` JSON array (multi-choice, preserving `@@unique([responseId, questionId])`), integer `ratingValue` `[1, 5]` (rating & Likert), or trimmed `textValue` (`<= 2000` chars).
 
 ---
 
@@ -175,11 +177,14 @@ The following authoritative error codes are enforced in `server/src/utils/errors
 | `400` | `INVALID_PAYLOAD` | Request body failed Zod validation or malformed JSON |
 | `400` | `INVALID_STATE_TRANSITION` | Attempted invalid lifecycle transition (e.g., closing a `DRAFT` or publishing `CLOSED`) |
 | `400` | `SURVEY_NOT_ACCEPTING_RESPONSES` | Survey status is not `PUBLISHED` or `closesAt` deadline has elapsed |
+| `400` | `SURVEY_NOT_DRAFT` | Attempted to delete a `PUBLISHED` or `CLOSED` survey (`BR-14`) |
+| `400` | `INVALID_EXPORT_FORMAT` | Unsupported `?format=` query parameter on `/export` (`F-19`, must be `csv` or `json`) |
 | `401` | `UNAUTHORIZED` | Missing, expired, malformed, or invalid Bearer JWT token |
 | `401` | `TOKEN_REVOKED` | JWT token `jti` is found in the `RevokedToken` database table |
 | `403` | `FORBIDDEN_ROLE` | User role does not have permission for the requested endpoint |
-| `403` | `FORBIDDEN_OWNERSHIP` | Survey Owner attempted to inspect, publish, or close another owner's survey |
+| `403` | `FORBIDDEN_OWNERSHIP` | Survey Owner attempted to inspect, publish, close, clone, delete, or export another owner's survey |
 | `403` | `OWNER_CANNOT_RESPOND` | Survey Owner attempted to submit a response to their own survey (`BR-07`) |
+| `403` | `COHORT_ACCESS_DENIED` | Respondent failed `accessCode` or `allowedEmailDomain` cohort eligibility check (`F-16`) |
 | `404` | `SURVEY_NOT_FOUND` | Survey ID does not exist, or survey is in `DRAFT` queried by non-owner (`NFR-11`) |
 | `404` | `RESPONSE_NOT_FOUND` | Response receipt ID does not exist or belongs to another respondent (`BR-08`) |
 | `404` | `NOT_FOUND` | Requested API route does not exist |
@@ -206,10 +211,14 @@ The following authoritative error codes are enforced in `server/src/utils/errors
 | `/api/v1/surveys/:id` | GET | Reject (401) | Allow* | Allow | *Draft returns 404 for non-owners (`NFR-11` Zero Draft Leakage) |
 | `/api/v1/surveys/:id/publish` | POST | Reject (401) | Reject (403) | Allow* | *Requires ownership + status=`DRAFT` + $\ge 1$ question |
 | `/api/v1/surveys/:id/close` | POST | Reject (401) | Reject (403) | Allow* | *Requires ownership + status=`PUBLISHED` |
-| `/api/v1/surveys/:id/responses` | POST | Reject (401) | Allow | Allow* | *Owner cannot respond to own survey (`BR-07`); single submission (`BR-06`) |
-| `/api/v1/surveys/:id/responses/me` | GET | Reject (401) | Allow | Reject (403) | Scoped strictly to calling respondent ID |
-| `/api/v1/responses/:id` | GET | Reject (401) | Allow* | Reject (403) | *Scoped strictly to receipt owner; 404 on cross-access (`BR-08`) |
-| `/api/v1/surveys/:id/summary` | GET | Reject (401) | Reject (403) | Allow* | *Owner only (`403 FORBIDDEN_OWNERSHIP` for other owners); suppresses per-question breakdown while `PUBLISHED` and `totalResponses < minResponsesForSummary` (`privacyLocked: true`), unlocks at quorum or `CLOSED` (`NFR-12`, Lab 7 #35) |
+| `/api/v1/surveys/:id/duplicate` | POST | Reject (401) | Reject (403) | Allow* | *Owner only (`403 FORBIDDEN_OWNERSHIP`); deep-clones into fresh `DRAFT` (`F-17`) |
+| `/api/v1/surveys/:id` | DELETE | Reject (401) | Reject (403) | Allow* | *Owner only + status=`DRAFT` (`400 SURVEY_NOT_DRAFT` otherwise, `BR-14`) |
+| `/api/v1/surveys/:id/responses` | POST | Reject (401) | Allow* | Allow* | *Enforces `F-15` `closesAt`, `F-16` cohort `accessCode`/domain (`403`), `BR-07` owner block (`403`), `BR-06` duplicate guard (`409`) |
+| `/api/v1/surveys/:id/responses/me` | GET | Reject (401) | Allow | Allow | Scoped strictly to calling respondent ID; redacts `respondentId` if `ANONYMOUS` |
+| `/api/v1/responses/:id` | GET | Reject (401) | Allow* | Allow* | *Scoped strictly to receipt owner; 404 on cross-access (`BR-08`) |
+| `/api/v1/surveys/:id/summary` | GET | Reject (401) | Reject (403) | Allow* | *Owner only (`403 FORBIDDEN_OWNERSHIP`); enforces Lab 7 k-anonymity quorum lock (`NFR-12`) |
+| `/api/v1/surveys/:id/export` | GET | Reject (401) | Reject (403) | Allow* | *Owner only (`403 FORBIDDEN_OWNERSHIP`); RFC-4180 CSV & JSON export with zero PII (`F-19`) |
+| `/api/health` & `/api/ready` | GET | Allow | Allow | Allow | Liveness (`< 500ms`) & PostgreSQL `SELECT 1` readiness probes with zero secrets (`F-20`) |
 
 ---
 

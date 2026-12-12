@@ -1,3 +1,4 @@
+import { useState } from 'react';
 import type { Survey } from '../types/survey.js';
 
 interface BrowseSurveysViewProps {
@@ -13,7 +14,10 @@ export function BrowseSurveysView({
   onSelectSurvey,
   onTestDuplicate,
 }: BrowseSurveysViewProps) {
-  const publishedSurveys = surveys.filter((s) => s.status === 'PUBLISHED');
+  const [nowMs] = useState(() => Date.now());
+  const publishedSurveys = surveys.filter(
+    (s) => s.status === 'PUBLISHED' && (!s.closesAt || new Date(s.closesAt).getTime() > nowMs)
+  );
 
   return (
     <div style={{ maxWidth: '960px', margin: '0 auto', padding: '0 1rem' }}>
@@ -72,6 +76,28 @@ export function BrowseSurveysView({
                   <h3 style={{ fontSize: '1.15rem', fontWeight: 700, color: '#0f172a', margin: '0.25rem 0 0.5rem 0' }}>
                     {survey.title}
                   </h3>
+                  <div style={{ display: 'flex', flexWrap: 'wrap', gap: '0.35rem', marginBottom: '0.6rem' }}>
+                    {survey.responseMode === 'ANONYMOUS' && (
+                      <span style={{ fontSize: '0.72rem', fontWeight: 700, color: '#6d28d9', backgroundColor: '#f5f3ff', border: '1px solid #ddd6fe', padding: '0.15rem 0.45rem', borderRadius: '9999px' }}>
+                        🕵️ Anonymous
+                      </span>
+                    )}
+                    {(survey.requiresAccessCode || Boolean(survey.accessCode)) && (
+                      <span style={{ fontSize: '0.72rem', fontWeight: 700, color: '#b45309', backgroundColor: '#fffbeb', border: '1px solid #fde68a', padding: '0.15rem 0.45rem', borderRadius: '9999px' }}>
+                        🔑 Access Code Required
+                      </span>
+                    )}
+                    {survey.allowedEmailDomain && (
+                      <span style={{ fontSize: '0.72rem', fontWeight: 700, color: '#0369a1', backgroundColor: '#f0f9ff', border: '1px solid #bae6fd', padding: '0.15rem 0.45rem', borderRadius: '9999px' }}>
+                        📧 {survey.allowedEmailDomain}
+                      </span>
+                    )}
+                    {survey.closesAt && (
+                      <span style={{ fontSize: '0.72rem', fontWeight: 600, color: '#475569', backgroundColor: '#f8fafc', border: '1px solid #e2e8f0', padding: '0.15rem 0.45rem', borderRadius: '9999px' }}>
+                        ⏰ Closes {new Date(survey.closesAt).toLocaleDateString()}
+                      </span>
+                    )}
+                  </div>
                   <p style={{ color: '#475569', fontSize: '0.875rem', margin: '0 0 1rem 0', lineHeight: 1.4 }}>
                     {survey.description || 'No description provided.'}
                   </p>

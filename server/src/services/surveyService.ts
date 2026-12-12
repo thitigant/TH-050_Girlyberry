@@ -95,6 +95,8 @@ export class SurveyService {
         title: true,
         description: true,
         status: true,
+        allowedEmailDomain: true,
+        accessCode: true,
         publishedAt: true,
         closesAt: true,
         _count: {
@@ -114,9 +116,10 @@ export class SurveyService {
     });
 
     return surveys.map((survey) => {
-      const { Response, ...rest } = survey;
+      const { Response, accessCode, ...rest } = survey;
       return {
         ...rest,
+        requiresAccessCode: Boolean(accessCode),
         hasSubmitted: Response.length > 0,
       };
     });
@@ -161,11 +164,15 @@ export class SurveyService {
     // CLOSED surveys remain readable by ID for authenticated users to view questions or submission
     // receipts (F-10 / FR-15). Response submissions to CLOSED surveys are rejected by BR-05 (HTTP 400).
 
-    const { Response, ...rest } = survey as any;
+    const { Response, accessCode, ...rest } = survey as any;
     const hasSubmitted = Array.isArray(Response) ? Response.length > 0 : false;
+    const requiresAccessCode = Boolean(accessCode);
+    const isOwner = Boolean(userId && survey.ownerId === userId);
 
     return {
       ...rest,
+      ...(isOwner ? { accessCode } : {}),
+      requiresAccessCode,
       hasSubmitted,
     };
   }

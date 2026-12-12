@@ -24,6 +24,7 @@ export function OwnerSurveysView({
   onDuplicateSurvey,
 }: OwnerSurveysViewProps) {
   const [lifecycleError, setLifecycleError] = useState<string | null>(null);
+  const [nowMs] = useState(() => Date.now());
 
   const handlePublishClick = (survey: Survey) => {
     if (survey.questions.length === 0) {
@@ -134,6 +135,20 @@ export function OwnerSurveysView({
                   <td style={{ padding: '0.85rem 0.85rem', maxWidth: '280px' }}>
                     <div style={{ fontWeight: 700, color: '#0f172a', lineHeight: 1.35 }}>{s.title}</div>
                     <div style={{ fontSize: '0.78rem', color: '#64748b', marginTop: '0.15rem' }}>{s.category} • ID: {s.id}</div>
+                    {(s.requiresAccessCode || Boolean(s.accessCode) || Boolean(s.allowedEmailDomain)) && (
+                      <div style={{ display: 'flex', flexWrap: 'wrap', gap: '0.3rem', marginTop: '0.3rem' }}>
+                        {(s.requiresAccessCode || Boolean(s.accessCode)) && (
+                          <span style={{ fontSize: '0.7rem', fontWeight: 700, color: '#b45309', backgroundColor: '#fffbeb', border: '1px solid #fde68a', padding: '0.1rem 0.4rem', borderRadius: '9999px' }}>
+                            🔑 Cohort Protected
+                          </span>
+                        )}
+                        {s.allowedEmailDomain && (
+                          <span style={{ fontSize: '0.7rem', fontWeight: 700, color: '#0369a1', backgroundColor: '#f0f9ff', border: '1px solid #bae6fd', padding: '0.1rem 0.4rem', borderRadius: '9999px' }}>
+                            📧 {s.allowedEmailDomain}
+                          </span>
+                        )}
+                      </div>
+                    )}
                   </td>
                   <td style={{ padding: '0.85rem 0.65rem', whiteSpace: 'nowrap' }}>
                     <span
@@ -155,7 +170,18 @@ export function OwnerSurveysView({
                     {s.responseMode ?? 'IDENTIFIED'}
                   </td>
                   <td style={{ padding: '0.85rem 0.65rem', whiteSpace: 'nowrap', fontSize: '0.82rem', color: '#475569' }}>
-                    {s.closesAt ? new Date(s.closesAt).toLocaleDateString() : '-'}
+                    {s.closesAt ? (
+                      <div style={{ display: 'flex', flexDirection: 'column', gap: '0.15rem' }}>
+                        <span>{new Date(s.closesAt).toLocaleDateString()}</span>
+                        {new Date(s.closesAt).getTime() <= nowMs && (
+                          <span style={{ fontSize: '0.68rem', fontWeight: 700, color: '#b91c1c', backgroundColor: '#fef2f2', border: '1px solid #fecaca', padding: '0.05rem 0.35rem', borderRadius: '9999px', width: 'fit-content' }}>
+                            Expired
+                          </span>
+                        )}
+                      </div>
+                    ) : (
+                      '-'
+                    )}
                   </td>
                   <td style={{ padding: '0.85rem 0.65rem', color: '#475569', whiteSpace: 'nowrap' }}>
                     {s.questions.length} {s.questions.length === 1 ? 'question' : 'questions'}

@@ -24,7 +24,8 @@ export class ResponseController {
       const result = await responseService.submitResponse(
         surveyId,
         req.user!.id,
-        parsed.data.answers
+        parsed.data.answers,
+        parsed.data.accessCode ?? undefined
       );
 
       res.status(201).json({

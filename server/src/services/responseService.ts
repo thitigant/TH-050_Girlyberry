@@ -5,7 +5,12 @@ import { SurveyStatus, QuestionType, Prisma } from '@prisma/client';
 import { AppError } from '../utils/errors.js';
 
 export class ResponseService {
-  async submitResponse(surveyId: string, respondentId: string, answersInput: SubmitAnswerInput[]) {
+  async submitResponse(
+    surveyId: string,
+    respondentId: string,
+    answersInput: SubmitAnswerInput[],
+    accessCode?: string
+  ) {
     // 1. Fetch survey with all its questions and options
     const survey = await prisma.survey.findUnique({
       where: { id: surveyId },
@@ -49,7 +54,7 @@ export class ResponseService {
     }
 
     // 5b. F-16: Cohort Access Control (AC-32, AC-33)
-    const submittedAccessCode: string | undefined = (answersInput as any).__accessCode;
+    const submittedAccessCode: string | undefined = accessCode ?? (answersInput as any).__accessCode;
     if ((survey as any).allowedEmailDomain) {
       // fetch respondent email
       const respondent = await prisma.user.findUnique({ where: { id: respondentId }, select: { email: true } });

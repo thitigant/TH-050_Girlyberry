@@ -95,7 +95,6 @@ export class SurveyService {
         title: true,
         description: true,
         status: true,
-        responseMode: true,
         allowedEmailDomain: true,
         accessCode: true,
         publishedAt: true,
